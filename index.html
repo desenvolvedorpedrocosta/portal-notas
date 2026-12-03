@@ -397,26 +397,32 @@
         } else if (!silent) mostrarNotificacao('Não foi possível concluir', message, 'aviso');
       };
 
-      const apiUrl = String(window.PORTAL_CONFIG && window.PORTAL_CONFIG.API_URL || '').trim();
-      if (!apiUrl || !/^https:\//i.test(apiUrl)) {
-        fail(new Error('A API ainda não foi configurada. Abra config.js e informe a URL do Cloudflare Worker.'));
+      const apiUrl = String(window.PORTAL_CONFIG && window.PORTAL_CONFIG.APPS_SCRIPT_URL || '').trim();
+      if (!apiUrl || !/^https:\//i.test(apiUrl) || !/script\.google\.com\/macros\/s\//i.test(apiUrl) || !/\/exec(?:\?|$)/i.test(apiUrl)) {
+        fail(new Error('A URL direta do Google Apps Script não está configurada. Confira APPS_SCRIPT_URL no config.js.'));
         return;
       }
 
       fetch(apiUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        // text/plain mantém a chamada como requisição simples e evita o preflight OPTIONS,
+        // que não é atendido pelo Web App do Google Apps Script. O corpo continua sendo JSON.
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        mode: 'cors',
         credentials: 'omit',
         cache: 'no-store',
+        redirect: 'follow',
         body: JSON.stringify({ action: fn, args: Array.isArray(args) ? args : [] })
       })
       .then(async response => {
         const raw = await response.text();
         let payload;
         try { payload = JSON.parse(raw); }
-        catch (_) { throw new Error('A API retornou uma resposta inválida. Confira a publicação do backend e do Worker.'); }
+        catch (_) {
+          throw new Error('O Google Apps Script não retornou JSON válido. Confira se o Web App está implantado com acesso permitido e se a versão publicada do Code.gs está atualizada.');
+        }
         if (!response.ok || !payload || payload.ok !== true) {
-          throw new Error(payload && payload.error && payload.error.message ? payload.error.message : 'Falha de comunicação com o servidor.');
+          throw new Error(payload && payload.error && payload.error.message ? payload.error.message : 'Falha de comunicação com o Google Apps Script.');
         }
         return payload.result;
       })
