@@ -283,7 +283,7 @@
       </div>
       <div id="container-botoes-turmas" class="class-strip no-print"></div>
       <div class="panel table-panel">
-        <div class="table-head"><h3 id="nome-turma-selecionada">Selecione uma turma</h3><div class="table-tools no-print"><button class="btn btn-primary" onclick="abrirModalGraficos()">▥ Análise da turma</button><button id="btn-voz-notas" class="btn btn-soft" type="button" onclick="alternarLancamentoVoz()" aria-pressed="false" title="Lançar notas por reconhecimento de voz">🎙️ Lançar por Voz</button><div style="position:relative"><button class="btn btn-soft" onclick="toggleFiltroDisciplinas(event)">Filtrar disciplinas ▾</button><div id="dropdown-disciplinas" class="panel hidden" style="position:absolute;right:0;top:42px;width:240px;z-index:25;padding:12px;max-height:280px;overflow:auto"><div style="display:flex;justify-content:space-between;margin-bottom:8px"><button class="text-button" onclick="marcarTodasDisciplinas(true)">Todas</button><button class="text-button" onclick="marcarTodasDisciplinas(false)">Nenhuma</button></div><div id="lista-checkbox-disciplinas"></div></div></div><input id="busca-aluno" type="search" placeholder="Buscar aluno…" oninput="filtrarAlunos()"><div class="table-export-actions"><button class="btn btn-soft" onclick="exportarNotasPDF()">⇩ PDF</button><button class="btn btn-soft" onclick="exportarNotasExcel()">⇩ Excel</button></div><button class="btn btn-soft" onclick="abrirModalAddAluno()">＋ Alunos</button><button id="btn-excluir-alunos-turma" class="btn btn-red hidden" type="button" onclick="abrirConfirmacaoExclusaoAlunosTurma()" title="Excluir permanentemente todos os alunos e seus históricos desta turma">⌫ Excluir alunos da turma</button><button id="btn-add-disciplina-turma" class="btn btn-soft hidden" type="button" onclick="abrirModalAdicionarDisciplinaTurma()">＋ Disciplina</button></div></div>
+        <div class="table-head"><h3 id="nome-turma-selecionada">Selecione uma turma</h3><div class="table-tools no-print"><button class="btn btn-primary" onclick="abrirModalGraficos()">▥ Análise da turma</button><button id="btn-voz-notas" class="btn btn-soft" type="button" onclick="alternarLancamentoVoz()" aria-pressed="false" title="Lançar notas por reconhecimento de voz">🎙️ Lançar por Voz</button><button id="btn-copiar-notas-disciplina" class="btn btn-soft" type="button" onclick="copiarNotasEntreDisciplinas()" title="Copiar notas desta turma e bimestre para outra disciplina">⧉ Copiar notas</button><div style="position:relative"><button class="btn btn-soft" onclick="toggleFiltroDisciplinas(event)">Filtrar disciplinas ▾</button><div id="dropdown-disciplinas" class="panel hidden" style="position:absolute;right:0;top:42px;width:240px;z-index:25;padding:12px;max-height:280px;overflow:auto"><div style="display:flex;justify-content:space-between;margin-bottom:8px"><button class="text-button" onclick="marcarTodasDisciplinas(true)">Todas</button><button class="text-button" onclick="marcarTodasDisciplinas(false)">Nenhuma</button></div><div id="lista-checkbox-disciplinas"></div></div></div><input id="busca-aluno" type="search" placeholder="Buscar aluno…" oninput="filtrarAlunos()"><div class="table-export-actions"><button class="btn btn-soft" onclick="exportarNotasPDF()">⇩ PDF</button><button class="btn btn-soft" onclick="exportarNotasExcel()">⇩ Excel</button></div><button class="btn btn-soft" onclick="abrirModalAddAluno()">＋ Alunos</button><button id="btn-excluir-alunos-turma" class="btn btn-red hidden" type="button" onclick="abrirConfirmacaoExclusaoAlunosTurma()" title="Excluir permanentemente todos os alunos e seus históricos desta turma">⌫ Excluir alunos da turma</button><button id="btn-add-disciplina-turma" class="btn btn-soft hidden" type="button" onclick="abrirModalAdicionarDisciplinaTurma()">＋ Disciplina</button></div></div>
         <div id="painel-voz-notas" class="voice-panel no-print" hidden aria-live="polite">
           <label for="voz-disciplina-fixa" style="font-size:12px;font-weight:750">Disciplina fixa (opcional)</label>
           <select id="voz-disciplina-fixa" aria-label="Disciplina fixa para lançamento por voz"><option value="">Por comando de voz</option></select>
@@ -721,25 +721,142 @@
           releaseRequest();
           batchInputs.forEach(input=>{input.disabled=false;input.dataset.saving='';input.value=input.dataset.lastSaved||'';atualizarCorNotaNaHora(input);const st=input.parentElement?.querySelector('.cell-status');if(st)st.textContent='Não salvo';});
           if(message&&sameSession())mostrarNotificacao('Notas não salvas',message,'aviso');
-          if(sameSession()&&/alteradas por outro usuário|atualize a turma/i.test(message||''))trocarTurmaOuBimestre();
+          if(sameSession()&&/atualize a turma/i.test(message||''))trocarTurmaOuBimestre();
         };
         callServer('salvarNotasEmLote',[requestToken,first.dataset.school,first.dataset.class,first.dataset.bimester,updates],resp=>{
           releaseRequest();
           if(!resp.success){restore(resp.message||'Não foi possível salvar as notas.');return;}
           const sessionStillOwnsRequest=sameSession();
-          const changes=[];
+          const conflictMap=new Map((resp.conflicts||[]).map(c=>[String(c.studentId)+'|'+String(c.disciplina),c]));
+          const changes=[];let conflictCount=0,savedCount=0;
           batchInputs.forEach((input,i)=>{
-            const savedValue=previous[i].value,key=input.dataset.student+'|'+input.dataset.disc,record=resp.records?.[key]||{};
+            const key=input.dataset.student+'|'+input.dataset.disc,record=resp.records?.[key],conflict=conflictMap.get(key);
             const sameView=sessionStillOwnsRequest&&escolaAtual?.id===input.dataset.school&&turmaSelecionada===input.dataset.class&&byId('seletor-bimestre').value===input.dataset.bimester;
-            input.disabled=false;input.dataset.saving='';input.dataset.lastSaved=savedValue;input.dataset.recordId=record.recordId||input.dataset.recordId||'';
+            input.disabled=false;input.dataset.saving='';
+            if(conflict){
+              // A célula mudou durante a edição. Preserva a tentativa local, mas não sobrescreve a nota remota.
+              const currentValue=conflict.notaAtual===null||conflict.notaAtual===undefined?'':String(conflict.notaAtual);
+              input.dataset.lastSaved=currentValue;input.dataset.recordId=String(conflict.recordIdAtual||'');
+              if(sameView&&dadosTurmaCache){
+                dadosTurmaCache.registroNotas=dadosTurmaCache.registroNotas||{};
+                dadosTurmaCache.registroNotas[key]={autor:conflict.autorAtual||'',data:conflict.dataAtual||'',recordId:conflict.recordIdAtual||''};
+                const al=dadosTurmaCache.alunos.find(a=>a.id===input.dataset.student);if(al)al.notas[Number(input.dataset.index)]=currentValue===''?'':Number(currentValue);
+              }
+              const st=input.parentElement?.querySelector('.cell-status');if(st)st.textContent='Conflito — revise';
+              conflictCount++;return;
+            }
+            if(!record){
+              // Resposta incompleta: mantém o valor digitado para conferência, sem marcá-lo como salvo.
+              const st=input.parentElement?.querySelector('.cell-status');if(st)st.textContent='Não confirmado';
+              conflictCount++;return;
+            }
+            const savedValue=previous[i].value;
+            input.dataset.lastSaved=savedValue;input.dataset.recordId=record.recordId||input.dataset.recordId||'';
             if(savedValue!==previous[i].previousValue&&record.recordId){changes.push({studentId:input.dataset.student,disciplina:input.dataset.disc,previousValue:previous[i].previousValue,afterValue:savedValue,afterRecordId:record.recordId});}
             if(sameView&&dadosTurmaCache){dadosTurmaCache.registroNotas=dadosTurmaCache.registroNotas||{};dadosTurmaCache.registroNotas[key]={autor:record.autor||resp.autor||editorEmail,data:record.data||resp.data||'',recordId:record.recordId||''};}
-            const st=input.parentElement?.querySelector('.cell-status');if(st){st.textContent='Salvo ✓';setTimeout(()=>{if(st.isConnected)st.textContent='';},1600);}
+            const st=input.parentElement?.querySelector('.cell-status');if(st){st.textContent='Salvo ✓';setTimeout(()=>{if(st.isConnected&&st.textContent==='Salvo ✓')st.textContent='';},1600);}
             if(sameView){const al=dadosTurmaCache?.alunos.find(a=>a.id===input.dataset.student);if(al)al.notas[Number(input.dataset.index)]=savedValue===''?'':Number(savedValue);}
+            savedCount++;
           });
           if(sessionStillOwnsRequest&&changes.length&&!desfazendoLocal){undoStack.push({editorEmail:editorEmail,schoolId:first.dataset.school,turma:first.dataset.class,bimestre:first.dataset.bimester,changes:changes});if(undoStack.length>60)undoStack.shift();}
+          if(conflictCount&&sessionStillOwnsRequest){
+            mostrarNotificacao('Conflitos pontuais',savedCount+' nota(s) salva(s). '+conflictCount+' célula(s) mudaram em outra sessão e não foram sobrescritas. As edições conflitantes permanecem visíveis para conferência.','aviso');
+          }
         },false,restore);
       }});
+    }
+
+    function copiarNotasEntreDisciplinas(){
+      if(!dadosTurmaCache||!turmaSelecionada||!escolaAtual){mostrarNotificacao('Turma não selecionada','Selecione uma turma antes de copiar notas.','aviso');return;}
+      if(notasPendentes.size||gradeSavesInFlight>0){if(notasPendentes.size)flushPendingGradeSaves();mostrarNotificacao('Salvamento em andamento','Conclua os salvamentos pendentes antes de copiar as notas. Tente novamente quando a grade indicar que foram salvas.','aviso');return;}
+      const bimester=byId('seletor-bimestre').value,bimesterIndex=bimesterList.indexOf(bimester);
+      if(!!bloqueiosAtuais[bimesterIndex]&&String(usuarioLogado?.perfil||'').toUpperCase()!=='ADM'){
+        mostrarNotificacao('Bimestre bloqueado','Professores não podem copiar ou lançar notas em um bimestre bloqueado.','aviso');return;
+      }
+      const disciplines=(dadosTurmaCache.disciplinas||[]).filter(Boolean);
+      if(disciplines.length<2){mostrarNotificacao('Disciplinas insuficientes','É necessário ter pelo menos duas disciplinas ativas nesta turma.','aviso');return;}
+      const list=disciplines.map((d,i)=>(i+1)+'. '+d).join('\n');
+      const sourceAnswer=window.prompt('Escolha o número da disciplina de ORIGEM:\n\n'+list);
+      if(sourceAnswer===null)return;
+      const sourceNumber=Number(String(sourceAnswer).trim());
+      if(!Number.isInteger(sourceNumber)||sourceNumber<1||sourceNumber>disciplines.length){mostrarNotificacao('Opção inválida','Informe o número de uma disciplina da lista.','aviso');return;}
+      const sourceDiscipline=disciplines[sourceNumber-1];
+      const destinations=disciplines.filter(d=>d!==sourceDiscipline);
+      const destinationList=destinations.map(d=>(disciplines.indexOf(d)+1)+'. '+d).join('\n');
+      const destinationAnswer=window.prompt('Escolha o número da disciplina de DESTINO:\n\n'+destinationList);
+      if(destinationAnswer===null)return;
+      const destinationNumber=Number(String(destinationAnswer).trim());
+      const destinationDiscipline=disciplines[destinationNumber-1];
+      if(!Number.isInteger(destinationNumber)||!destinations.includes(destinationDiscipline)){
+        mostrarNotificacao('Opção inválida','Escolha uma disciplina de destino diferente da origem.','aviso');return;
+      }
+      const sourceIndex=disciplines.indexOf(sourceDiscipline),destinationIndex=disciplines.indexOf(destinationDiscipline);
+      const updates=[];
+      (dadosTurmaCache.alunos||[]).forEach(aluno=>{
+        const sourceValue=aluno.notas?.[sourceIndex];
+        if(sourceValue===null||sourceValue===undefined||String(sourceValue).trim()==='')return;
+        const value=String(sourceValue).trim();if(!notaValida(value))return;
+        const currentTarget=aluno.notas?.[destinationIndex];
+        if(String(currentTarget??'').trim()===value)return;
+        const key=aluno.id+'|'+destinationDiscipline,meta=dadosTurmaCache.registroNotas?.[key]||{};
+        updates.push({studentId:aluno.id,disciplina:destinationDiscipline,nota:value,expectedRecordId:String(meta.recordId||''),currentValue:String(currentTarget??'')});
+      });
+      if(!updates.length){mostrarNotificacao('Nada para copiar','Não há notas preenchidas diferentes na disciplina de origem para copiar.','aviso');return;}
+      const replacing=updates.filter(u=>u.currentValue!=='').length;
+      const confirmed=window.confirm('CONFIRMAR CÓPIA DE NOTAS\n\nTurma: '+turmaSelecionada+'\nBimestre: '+bimester+'\nOrigem: '+sourceDiscipline+'\nDestino: '+destinationDiscipline+'\n\nSerão copiadas '+updates.length+' nota(s). '+replacing+' nota(s) já preenchida(s) no destino serão substituídas. Estudantes sem nota na origem permanecerão sem alteração.\n\nAs novas gravações ficarão registradas em nome de '+String(usuarioLogado?.email||'professor logado')+', com a data e hora da cópia.\n\nDeseja continuar?');
+      if(!confirmed)return;
+      if(notasPendentes.size||gradeSavesInFlight>0){mostrarNotificacao('Salvamento em andamento','A grade recebeu novas alterações. Aguarde os salvamentos antes de repetir a cópia.','aviso');return;}
+
+      const button=byId('btn-copiar-notas-disciplina');if(button){button.disabled=true;button.textContent='Copiando…';}
+      gradeSavesInFlight++;
+      let copyRequestReleased=false;
+      const releaseCopyRequest=()=>{if(!copyRequestReleased){copyRequestReleased=true;gradeSavesInFlight=Math.max(0,gradeSavesInFlight-1);}};
+      const schoolId=escolaAtual.id,className=turmaSelecionada,viewBimester=bimester;
+      const chunks=[];for(let i=0;i<updates.length;i+=250)chunks.push(updates.slice(i,i+250));
+      let chunkIndex=0,totalSaved=0,totalConflicts=0,totalFailed=0;
+      const sameView=()=>escolaAtual?.id===schoolId&&turmaSelecionada===className&&byId('seletor-bimestre').value===viewBimester;
+      const finish=(message)=>{
+        releaseCopyRequest();
+        if(button){button.disabled=false;button.textContent='⧉ Copiar notas';}
+        if(message){mostrarNotificacao('Cópia interrompida',message,'aviso');return;}
+        if(totalConflicts||totalFailed){mostrarNotificacao('Cópia concluída parcialmente',totalSaved+' nota(s) copiadas; '+totalConflicts+' conflito(s) pontual(is) e '+totalFailed+' resultado(s) não confirmado(s). Nenhuma célula alterada por outra pessoa foi sobrescrita.','aviso');}
+        else mostrarNotificacao('Notas copiadas',totalSaved+' nota(s) copiadas para '+destinationDiscipline+'. O autor e o horário foram registrados pelo servidor.','sucesso');
+      };
+      const sendNext=()=>{
+        if(chunkIndex>=chunks.length){finish('');return;}
+        const chunk=chunks[chunkIndex++];
+        const payload=chunk.map(({studentId,disciplina,nota,expectedRecordId})=>({studentId,disciplina,nota,expectedRecordId}));
+        callServer('salvarNotasEmLote',[portalToken,schoolId,className,viewBimester,payload],resp=>{
+          if(!resp.success){finish(resp.message||'O servidor não conseguiu salvar este grupo de notas.');return;}
+          const conflictMap=new Map((resp.conflicts||[]).map(c=>[String(c.studentId)+'|'+String(c.disciplina),c]));
+          chunk.forEach(item=>{
+            const key=item.studentId+'|'+item.disciplina,record=resp.records?.[key],conflict=conflictMap.get(key);
+            if(record){
+              totalSaved++;
+              if(sameView()){
+                const aluno=dadosTurmaCache?.alunos.find(a=>a.id===item.studentId);
+                if(aluno)aluno.notas[destinationIndex]=Number(item.nota);
+                dadosTurmaCache.registroNotas=dadosTurmaCache.registroNotas||{};
+                dadosTurmaCache.registroNotas[key]={autor:record.autor||resp.autor||String(usuarioLogado?.email||''),data:record.data||resp.data||'',recordId:record.recordId||''};
+                const input=[...document.querySelectorAll('.grade-input')].find(i=>i.dataset.student===item.studentId&&i.dataset.disc===item.disciplina);
+                if(input){input.value=item.nota;input.dataset.lastSaved=item.nota;input.dataset.recordId=record.recordId||'';atualizarCorNotaNaHora(input);const st=input.parentElement?.querySelector('.cell-status');if(st)st.textContent='Salvo ✓';}
+              }
+            }else if(conflict){
+              totalConflicts++;
+              if(sameView()){
+                const serverValue=conflict.notaAtual===null||conflict.notaAtual===undefined?'':String(conflict.notaAtual),aluno=dadosTurmaCache?.alunos.find(a=>a.id===item.studentId);
+                if(aluno)aluno.notas[destinationIndex]=serverValue===''?'':Number(serverValue);
+                dadosTurmaCache.registroNotas=dadosTurmaCache.registroNotas||{};
+                dadosTurmaCache.registroNotas[key]={autor:conflict.autorAtual||'',data:conflict.dataAtual||'',recordId:conflict.recordIdAtual||''};
+                const input=[...document.querySelectorAll('.grade-input')].find(i=>i.dataset.student===item.studentId&&i.dataset.disc===item.disciplina);
+                if(input){input.value=serverValue;input.dataset.lastSaved=serverValue;input.dataset.recordId=String(conflict.recordIdAtual||'');atualizarCorNotaNaHora(input);const st=input.parentElement?.querySelector('.cell-status');if(st)st.textContent='Conflito — não copiada';}
+              }
+            }else totalFailed++;
+          });
+          sendNext();
+        },false,message=>finish(message));
+      };
+      sendNext();
     }
 
     function tratarColagemDiretaNotas(event){
@@ -778,14 +895,28 @@
       if(!usuarioLogado?.email||tx.editorEmail!==String(usuarioLogado.email).toLowerCase()){undoStack.pop();return mostrarNotificacao('Histórico indisponível','Esta alteração não pertence à sessão atual e não pode ser desfeita por outro usuário.','aviso');}
       const updates=tx.changes.map(ch=>({studentId:ch.studentId,disciplina:ch.disciplina,nota:ch.previousValue,expectedRecordId:ch.afterRecordId}));
       callServer('salvarNotasEmLote',[portalToken,tx.schoolId,tx.turma,tx.bimestre,updates],resp=>{
-        if(!resp.success){mostrarNotificacao('Desfazer não aplicado',resp.message||'A nota já foi alterada por outro usuário. A turma será atualizada com os valores mais recentes.','aviso');if(resp.conflict){undoStack.pop();if(escolaAtual?.id===tx.schoolId&&turmaSelecionada===tx.turma&&byId('seletor-bimestre').value===tx.bimestre)trocarTurmaOuBimestre();}return;}
+        if(!resp.success){mostrarNotificacao('Desfazer não aplicado',resp.message||'Não foi possível desfazer as alterações.','aviso');if(resp.conflict){undoStack.pop();if(escolaAtual?.id===tx.schoolId&&turmaSelecionada===tx.turma&&byId('seletor-bimestre').value===tx.bimestre)trocarTurmaOuBimestre();}return;}
         undoStack.pop();
+        const conflictMap=new Map((resp.conflicts||[]).map(c=>[String(c.studentId)+'|'+String(c.disciplina),c]));
+        let undone=0,skipped=0;
         if(escolaAtual?.id===tx.schoolId&&turmaSelecionada===tx.turma&&byId('seletor-bimestre').value===tx.bimestre){
-          tx.changes.forEach(ch=>{const key=ch.studentId+'|'+ch.disciplina,al=dadosTurmaCache?.alunos.find(a=>a.id===ch.studentId),idx=dadosTurmaCache?.disciplinas.indexOf(ch.disciplina);if(al&&idx>=0)al.notas[idx]=ch.previousValue===''?'':Number(ch.previousValue);const rec=resp.records?.[key]||{};if(dadosTurmaCache){dadosTurmaCache.registroNotas[key]={autor:rec.autor||usuarioLogado.email,data:rec.data||'',recordId:rec.recordId||''};}const input=[...document.querySelectorAll('.grade-input')].find(i=>i.dataset.student===ch.studentId&&i.dataset.disc===ch.disciplina);if(input){input.value=ch.previousValue;input.dataset.lastSaved=ch.previousValue;input.dataset.recordId=rec.recordId||'';atualizarCorNotaNaHora(input);}});
-        }
-        mostrarNotificacao('Alteração desfeita',tx.changes.length+' nota(s) restaurada(s) neste navegador.','sucesso');
+          tx.changes.forEach(ch=>{
+            const key=ch.studentId+'|'+ch.disciplina,rec=resp.records?.[key],conflict=conflictMap.get(key);
+            let value='',meta={};
+            if(rec){value=ch.previousValue;meta={autor:rec.autor||usuarioLogado.email,data:rec.data||'',recordId:rec.recordId||''};undone++;}
+            else if(conflict){value=conflict.notaAtual===null||conflict.notaAtual===undefined?'':String(conflict.notaAtual);meta={autor:conflict.autorAtual||'',data:conflict.dataAtual||'',recordId:conflict.recordIdAtual||''};skipped++;}
+            else{skipped++;return;}
+            const al=dadosTurmaCache?.alunos.find(a=>a.id===ch.studentId),idx=dadosTurmaCache?.disciplinas.indexOf(ch.disciplina);if(al&&idx>=0)al.notas[idx]=value===''?'':Number(value);
+            if(dadosTurmaCache){dadosTurmaCache.registroNotas=dadosTurmaCache.registroNotas||{};dadosTurmaCache.registroNotas[key]=meta;}
+            const input=[...document.querySelectorAll('.grade-input')].find(i=>i.dataset.student===ch.studentId&&i.dataset.disc===ch.disciplina);
+            if(input){input.value=value;input.dataset.lastSaved=value;input.dataset.recordId=meta.recordId;atualizarCorNotaNaHora(input);const st=input.parentElement?.querySelector('.cell-status');if(st)st.textContent=rec?'Desfeito ✓':'Alterado em outra sessão';}
+          });
+        }else{undone=Object.keys(resp.records||{}).length;skipped=tx.changes.length-undone;}
+        if(skipped)mostrarNotificacao('Desfazer parcial',undone+' nota(s) restaurada(s); '+skipped+' não foram alteradas porque já tinham sido modificadas em outra sessão.','aviso');
+        else mostrarNotificacao('Alteração desfeita',undone+' nota(s) restaurada(s) neste navegador.','sucesso');
       });
     }
+
     document.addEventListener('keydown',event=>{
       if(!(event.ctrlKey||event.metaKey)||event.key.toLowerCase()!=='z'||event.shiftKey)return;
       const target=event.target;
